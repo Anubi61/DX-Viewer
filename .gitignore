@@ -1,0 +1,27 @@
+# Local configuration and runtime data
+config.json
+banned.json
+spots.json
+ticker.txt
+message.txt
+
+# Python cache and virtual environment
+__pycache__/
+*.py[cod]
+*$py.class
+bin/
+lib/
+lib64/
+include/
+pyvenv.cfg
+.venv/
+venv/
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# OS / editor artifacts
+.DS_Store
+.vscode/
+.idea/

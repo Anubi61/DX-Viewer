@@ -1,0 +1,20 @@
+[Unit]
+Description=DX Cluster REST API Server
+After=network.target mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/dxviewer
+ExecStart=/opt/dxviewer/bin/python3 /opt/dxviewer/api_server.py
+Restart=always
+RestartSec=5s
+
+# Standard journal logging
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=DX Viewer Telegram Bot Service
+After=network.target dx-api.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/dxviewer
+ExecStart=/opt/dxviewer/bin/python3 /opt/dxviewer/telegram_bot.py
+Restart=always
+RestartSec=5s
+
+# Standard journal logging
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

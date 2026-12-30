@@ -6,28 +6,70 @@ import mysql.connector
 import os
 
 
-with open("config.json", "r") as f:
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+with open(os.path.join(BASE_DIR, "config.json"), "r", encoding="utf-8") as f:
     config = json.load(f)
 
 
-
-HOST = config["connector"]["host"] 
-PORT = int(config["connector"]["port"]) 
+HOST = config["connector"]["host"]
+PORT = int(config["connector"]["port"])
 CALLSIGN = config["connector"]["call"]
 DB_CONFIG = config["db"]
 WWW_DATA = config["www"]["path"]
+SCRIPTS_PATH = config["scripts"]["env"]
+BANNED_FILE = os.path.join(SCRIPTS_PATH, "banned.json")
 
+_banned_cache = set()
+_banned_mtime = None
 
 spots = []
-# Caricamento dinamico delle bande da bands.json all'avvio
+# Dynamically load bands from bands.json at startup
 BANDS_CONFIG = []
-BANDS_FILE = os.path.join(os.path.dirname(__file__), "bands.json")
+BANDS_FILE = os.path.join(BASE_DIR, "bands.json")
 
 try:
     with open(BANDS_FILE, "r", encoding="utf-8") as f:
         BANDS_CONFIG = json.load(f)
 except Exception as e:
-    print(f"Errore durante il caricamento di bands.json: {e}")
+    print(f"Error loading bands.json: {e}")
+
+
+def get_banned_spotters():
+    global _banned_cache, _banned_mtime
+    if not os.path.exists(BANNED_FILE):
+        if _banned_mtime is not None:
+            _banned_cache = set()
+            _banned_mtime = None
+        return _banned_cache
+
+    try:
+        mtime = os.path.getmtime(BANNED_FILE)
+        if mtime != _banned_mtime:
+            with open(BANNED_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                _banned_cache = {str(c).strip().upper() for c in data if str(c).strip()}
+            else:
+                _banned_cache = set()
+            _banned_mtime = mtime
+            print(f"[FILTER] Loaded banned.json ({len(_banned_cache)} callsigns).")
+    except Exception as e:
+        print(f"[FILTER ERROR] Unable to read {BANNED_FILE}: {e}")
+
+    return _banned_cache
+
+
+def is_spotter_banned(spotter):
+    if not spotter:
+        return False
+    call = spotter.strip().upper()
+    banned = get_banned_spotters()
+    for b in banned:
+        if call == b or call.startswith(b + "/"):
+            return True
+    return False
+
 
 def get_band(freq_str):
     try:
@@ -38,19 +80,22 @@ def get_band(freq_str):
     except (ValueError, TypeError):
         pass
     return "Other"
-# Caricamento della mappa frequenze/modi da file esterno
+
+
+# Load frequency/mode mapping from external file
+MODES_FILE = os.path.join(BASE_DIR, "modes.json")
 try:
-    with open("modes.json", "r") as f:
+    with open(MODES_FILE, "r", encoding="utf-8") as f:
         MODES_DATA = json.load(f)["modes"]
 except Exception as e:
-    print(f"[WARN] Impossibile caricare modes.json: {e}")
+    print(f"[WARN] Unable to load modes.json: {e}")
     MODES_DATA = []
 
 
 def get_mode(freq_str, comment):
     comment_upper = comment.upper()
-    
-    # 1. Parsing esplicito dal Commento (override)
+
+    # 1. Explicit parsing from comment (override)
     if "FT8" in comment_upper: return "FT8"
     if "FT4" in comment_upper: return "FT4"
     if "FT2" in comment_upper: return "FT2"
@@ -60,35 +105,38 @@ def get_mode(freq_str, comment):
     if "PSK" in comment_upper: return "PSK"
     if "SSTV" in comment_upper: return "SSTV"
     if "JS8" in comment_upper: return "JS8CALL"
+    if "EME" in comment_upper: return "EME"
 
-    # 2. Fallback su intervalli e punti definiti in modes.json
+    # 2. Fallback to ranges and spots defined in modes.json
     try:
         f = float(freq_str)
-        
-        # Scandiamo tutte le definizioni in modes.json
+
+        # Scan all definitions in modes.json
         for mode_entry in MODES_DATA:
             mode_id = mode_entry.get("id")
-            
-            # Check sui singoli spot puntuali (es. FT8, WSPR con tolleranza)
+
+            # Check single spot frequencies (e.g. FT8, WSPR with tolerance)
             if "spots" in mode_entry:
                 for spot in mode_entry["spots"]:
                     tol = spot.get("tol", 1.0)
                     if abs(f - spot["freq"]) <= tol:
                         return mode_id
 
-            # Check sui range di frequenza (es. CW, SSB, DIGI)
+            # Check frequency ranges (e.g. CW, SSB, DIGI)
             if "ranges" in mode_entry:
                 for r in mode_entry["ranges"]:
                     if r["min"] <= f <= r["max"]:
                         return mode_id
-                        
+
     except ValueError:
         pass
 
     return "OTHER"
 
+
 def clean_text(text):
     return re.sub(r'[\x00-\x09\x0b-\x1f\x7f-\xff]', '', text)
+
 
 def parse_line(line):
     line = clean_text(line).strip()
@@ -104,9 +152,10 @@ def parse_line(line):
             "comment": comment,
             "time": m.group(5),
             "band": get_band(freq),
-            "mode": get_mode(freq, comment)  # <-- MODIFICA QUI: passa sia freq che comment
+            "mode": get_mode(freq, comment)
         }
     return None
+
 
 def save_to_db(db_conn, spot):
     try:
@@ -119,42 +168,43 @@ def save_to_db(db_conn, spot):
         db_conn.commit()
         cursor.close()
     except Exception as e:
-        print(f"[DB ERROR] Errore di scrittura su MariaDB: {e}")
+        print(f"[DB ERROR] MariaDB write error: {e}")
+
 
 def main():
     global spots
-    
-    # Connessione al DB
+
+    # Connect to DB
     try:
         db = mysql.connector.connect(**DB_CONFIG)
-        print("[DB] Connesso a MariaDB.")
+        print("[DB] Connected to MariaDB.")
     except Exception as e:
-        print(f"[DB] Impossibile connettersi a MariaDB: {e}")
+        print(f"[DB] Unable to connect to MariaDB: {e}")
         return
 
     retry_delay = 5
-    max_retry_delay = 300  # Tetto massimo di 5 minuti di attesa
+    max_retry_delay = 300  # Maximum 5-minute wait cap
 
     while True:
         s = None
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(20)
-            print(f"[TELNET] Tentativo di connessione a {HOST}:{PORT}...")
+            print(f"[TELNET] Connecting to {HOST}:{PORT}...")
             s.connect((HOST, PORT))
-            print(f"[TELNET] Connesso. Invio callsign...")
+            print("[TELNET] Connected. Sending callsign...")
 
             s.sendall(f"{CALLSIGN}\r\n".encode('ascii'))
             buffer = ""
-            
-            # Connessione riuscita, azzeriamo il contatore del backoff
+
+            # Connection succeeded, reset backoff delay
             retry_delay = 5
 
             while True:
                 try:
                     data = s.recv(4096).decode('ascii', errors='ignore')
                     if not data:
-                        print("[TELNET] Connessione chiusa dal server remoto.")
+                        print("[TELNET] Connection closed by remote server.")
                         break
                     buffer += data
 
@@ -165,23 +215,27 @@ def main():
                         if "DX de" in clean_l:
                             spot = parse_line(clean_l)
                             if spot:
+                                if is_spotter_banned(spot['spotter']):
+                                    print(f"[FILTER] Dropped spot from banned spotter: {spot['spotter']} ({spot['dx']} on {spot['freq']})")
+                                    continue
+
                                 spots.insert(0, spot)
                                 spots = spots[:50]
                                 with open(f"{WWW_DATA}/spots.json", "w") as f:
                                     json.dump(spots, f, indent=2)
 
-                                # Verifica e riconnessione sicura al DB se cade
+                                # Verify and safely reconnect to DB if dropped
                                 try:
                                     if not db.is_connected():
                                         db.reconnect(attempts=3, delay=2)
                                     save_to_db(db, spot)
                                 except Exception as dbe:
-                                    print(f"[DB ERROR] Impossibile scrivere su DB: {dbe}")
+                                    print(f"[DB ERROR] Unable to write to DB: {dbe}")
 
-                                print(f"[SPOT] {spot['dx']} [{spot['band']}/{spot['mode']}] su {spot['freq']} kHz")
+                                print(f"[SPOT] {spot['dx']} [{spot['band']}/{spot['mode']}] on {spot['freq']} kHz")
 
                 except socket.timeout:
-                    # Heartbeat keep-alive
+                    # Keep-alive heartbeat
                     try:
                         s.sendall(b"\r\n")
                     except Exception:
@@ -189,7 +243,7 @@ def main():
 
         except Exception as e:
             print(f"[SOCKET ERROR] {e}")
-            
+
         finally:
             if s:
                 try:
@@ -197,18 +251,18 @@ def main():
                 except Exception:
                     pass
 
-        # Backoff esponenziale con tetto massimo per non sovraccaricare il sistema
-        print(f"[TELNET] Riconnessione tra {retry_delay} secondi...")
+        # Exponential backoff with cap to avoid overloading the system
+        print(f"[TELNET] Reconnecting in {retry_delay} seconds...")
         time.sleep(retry_delay)
         retry_delay = min(retry_delay * 2, max_retry_delay)
 
-        # Controllo di salute del DB durante le disconnessioni di rete
+        # Check DB health during network disconnections
         try:
             if not db.is_connected():
                 db.reconnect(attempts=3, delay=2)
         except Exception:
             pass
 
+
 if __name__ == "__main__":
     main()
-

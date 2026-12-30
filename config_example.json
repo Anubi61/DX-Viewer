@@ -1,0 +1,29 @@
+{
+  "connector":{
+    "host": "TELNET_DXSPIDER_HOST",
+    "port": "PORT",
+    "call": "YOUR_CLIENT_CALL-99"
+   },
+   "db": {
+    "host": "localhost",
+    "user": "dxviewer",
+    "password": "password",
+    "database": "dxviewer"
+   },
+  "scripts": {
+     "env": "/opt/dxviewer"
+   },
+  "www": {
+    "path": "/var/www"
+   },
+  "telegram": {
+       "token": "TELEGRAM_BOT_TOKEN",
+       "admin_ids": "YOUR_TELEGRAM_ID"
+   },
+
+  "app": {
+       "title": "DX Viewer",
+       "version": "1.6",
+       "call": "YOUR_PLAIN_CALL_FOR_WEB_PAGE"
+   }
+}
